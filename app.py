@@ -1,1681 +1,487 @@
 """
-AIRNAV OPERATION SYSTEM - ATC SCHEDULING CONTROL PANEL
-======================================================
-Optimasi Penjadwalan Pegawai Air Traffic Controller (ATC)
-menggunakan Harmony Search Algorithm (Studi Kasus AIRNAV)
+AIRNAV ATC Scheduling System V2
+Monthly scheduling with random dummy data, multi-algorithm approach.
+Based on COMPUTING AIRnav.pdf specifications.
 """
-
 import streamlit as st
 import pandas as pd
 import numpy as np
-import plotly.express as px
 import plotly.graph_objects as go
-from datetime import datetime, timedelta
-import copy
-import time
 import random
+from datetime import datetime
+
+from config import SHIFTS, CONSTRAINTS, NON_DUTY, HARI, get_month_info, SECTORS, HSA
+from data_generator import generate_employees, generate_leave_schedule
+from engine import (
+    random_schedule, rule_based_schedule, harmony_search,
+    evaluate_hard_constraints, calculate_fatigue, fitness_function
+)
 
 # ============================================================
 # PAGE CONFIG
 # ============================================================
 st.set_page_config(
-    page_title="AIRNAV ATC Scheduling System",
+    page_title="AIRNAV ATC Scheduling System V2",
     page_icon="✈️",
     layout="wide",
     initial_sidebar_state="expanded"
 )
 
 # ============================================================
-# CUSTOM CSS - ATC CONTROL ROOM STYLE
+# CUSTOM CSS — ATC Control Room Dark Theme
 # ============================================================
 st.markdown("""
 <style>
-    /* Import fonts */
-    @import url('https://fonts.googleapis.com/css2?family=Orbitron:wght@400;500;600;700;800;900&family=Rajdhani:wght@300;400;500;600;700&family=Share+Tech+Mono&display=swap');
+@import url('https://fonts.googleapis.com/css2?family=Rajdhani:wght@400;500;600;700&family=Share+Tech+Mono&display=swap');
 
-    /* Root variables */
-    :root {
-        --bg-primary: #0a0e1a;
-        --bg-secondary: #0f1629;
-        --bg-card: #141b2d;
-        --bg-card-hover: #1a2340;
-        --border-color: #1e3a5f;
-        --border-glow: #00d4ff;
-        --text-primary: #e0e6ed;
-        --text-secondary: #8892a4;
-        --accent-cyan: #00d4ff;
-        --accent-green: #00e676;
-        --accent-yellow: #ffc107;
-        --accent-red: #ff1744;
-        --accent-orange: #ff9100;
-        --accent-blue: #2979ff;
-        --gradient-cyan: linear-gradient(135deg, #00d4ff, #0091ea);
-        --gradient-green: linear-gradient(135deg, #00e676, #00c853);
-        --gradient-red: linear-gradient(135deg, #ff1744, #d50000);
-    }
+.stApp {
+    background: linear-gradient(135deg, #0a0e17 0%, #0d1525 50%, #0a1628 100%);
+    color: #e0e6ed;
+}
 
-    /* Global */
-    .stApp {
-        background: var(--bg-primary) !important;
-        color: var(--text-primary) !important;
-    }
+[data-testid="stSidebar"] {
+    background: linear-gradient(180deg, #0d1117 0%, #161b22 100%) !important;
+    border-right: 1px solid #1e3a5f !important;
+}
 
-    /* Main block background */
-    .block-container {
-        padding-top: 1rem !important;
-    }
+h1, h2, h3 { font-family: 'Rajdhani', sans-serif !important; color: #00d4ff !important; }
 
-    /* Sidebar */
-    [data-testid="stSidebar"] {
-        background: linear-gradient(180deg, #0a0e1a 0%, #0f1629 50%, #0a1628 100%) !important;
-        border-right: 1px solid var(--border-color) !important;
-    }
-    [data-testid="stSidebar"] .stMarkdown p,
-    [data-testid="stSidebar"] .stMarkdown li,
-    [data-testid="stSidebar"] label {
-        color: var(--text-primary) !important;
-    }
+.kpi-card {
+    background: linear-gradient(135deg, #0d1525 0%, #1a2332 100%);
+    border: 1px solid #1e3a5f; border-radius: 12px;
+    padding: 18px; text-align: center;
+    box-shadow: 0 4px 15px rgba(0,212,255,0.08);
+}
+.kpi-value { font-family: 'Share Tech Mono'; font-size: 2rem; font-weight: 700; }
+.kpi-label { font-family: 'Rajdhani'; color: #8892a4; font-size: 0.85rem; text-transform: uppercase; }
 
-    /* Headers */
-    h1, h2, h3, h4 {
-        color: var(--accent-cyan) !important;
-        font-family: 'Orbitron', monospace !important;
-    }
-    h1 { font-size: 1.6rem !important; letter-spacing: 3px !important; }
-    h2 { font-size: 1.2rem !important; letter-spacing: 2px !important; }
-    h3 { font-size: 1rem !important; letter-spacing: 1px !important; }
+.schedule-table {
+    width: 100%; border-collapse: collapse; font-family: 'Share Tech Mono';
+    font-size: 0.7rem; margin: 10px 0;
+}
+.schedule-table th {
+    background: #1a2332; color: #00d4ff; padding: 4px 3px;
+    border: 1px solid #1e3a5f; position: sticky; top: 0; z-index: 1;
+    font-size: 0.65rem;
+}
+.schedule-table td {
+    padding: 3px 2px; border: 1px solid #1e3a5f; text-align: center;
+    font-size: 0.65rem; white-space: nowrap;
+}
+.cell-pagi { background: #1b5e20; color: #a5d6a7; }
+.cell-siang { background: #e65100; color: #ffe0b2; }
+.cell-malam { background: #b71c1c; color: #ef9a9a; }
+.cell-libur { background: #37474f; color: #90a4ae; }
+.cell-cuti { background: #1565c0; color: #90caf9; }
+.cell-diklat { background: #6a1b9a; color: #ce93d8; }
+.cell-sakit { background: #c62828; color: #ffffff; font-weight: bold; }
+.cell-weekend { background: #263238; }
 
-    /* Metric cards */
-    [data-testid="stMetric"] {
-        background: var(--bg-card) !important;
-        border: 1px solid var(--border-color) !important;
-        border-radius: 12px !important;
-        padding: 16px 20px !important;
-        box-shadow: 0 0 15px rgba(0, 212, 255, 0.05) !important;
-    }
-    [data-testid="stMetric"] label {
-        color: var(--text-secondary) !important;
-        font-family: 'Rajdhani', sans-serif !important;
-        font-size: 0.85rem !important;
-        text-transform: uppercase !important;
-        letter-spacing: 1.5px !important;
-    }
-    [data-testid="stMetric"] [data-testid="stMetricValue"] {
-        color: var(--accent-cyan) !important;
-        font-family: 'Orbitron', monospace !important;
-        font-size: 1.8rem !important;
-    }
+.sector-badge {
+    display: inline-block; padding: 2px 8px; border-radius: 4px;
+    font-family: 'Share Tech Mono'; font-size: 0.7rem; font-weight: bold;
+}
+.badge-twr { background: #1e88e5; color: white; }
+.badge-app { background: #43a047; color: white; }
 
-    /* Buttons */
-    .stButton > button {
-        background: linear-gradient(135deg, #0d47a1, #1565c0) !important;
-        color: #ffffff !important;
-        border: 1px solid var(--accent-cyan) !important;
-        border-radius: 8px !important;
-        font-family: 'Rajdhani', sans-serif !important;
-        font-weight: 600 !important;
-        font-size: 1rem !important;
-        letter-spacing: 1.5px !important;
-        text-transform: uppercase !important;
-        padding: 0.6rem 1.5rem !important;
-        transition: all 0.3s ease !important;
-        width: 100% !important;
-    }
-    .stButton > button:hover {
-        background: linear-gradient(135deg, #1565c0, #1e88e5) !important;
-        box-shadow: 0 0 20px rgba(0, 212, 255, 0.3) !important;
-        transform: translateY(-1px) !important;
-    }
-
-    /* DataFrames / Tables */
-    [data-testid="stDataFrame"] {
-        border: 1px solid var(--border-color) !important;
-        border-radius: 8px !important;
-    }
-
-    /* Select boxes */
-    [data-testid="stSelectbox"] label {
-        color: var(--text-secondary) !important;
-        font-family: 'Rajdhani', sans-serif !important;
-        text-transform: uppercase !important;
-        letter-spacing: 1px !important;
-    }
-
-    /* Radio */
-    .stRadio label {
-        color: var(--text-primary) !important;
-    }
-
-    /* Tabs */
-    .stTabs [data-baseweb="tab-list"] {
-        gap: 4px;
-        background: var(--bg-card) !important;
-        border-radius: 10px !important;
-        padding: 4px !important;
-    }
-    .stTabs [data-baseweb="tab"] {
-        background: transparent !important;
-        color: var(--text-secondary) !important;
-        border-radius: 8px !important;
-        font-family: 'Rajdhani', sans-serif !important;
-        font-weight: 600 !important;
-        letter-spacing: 1px !important;
-    }
-    .stTabs [aria-selected="true"] {
-        background: linear-gradient(135deg, #0d47a1, #1565c0) !important;
-        color: #ffffff !important;
-    }
-
-    /* Expander */
-    [data-testid="stExpander"] {
-        background: var(--bg-card) !important;
-        border: 1px solid var(--border-color) !important;
-        border-radius: 10px !important;
-    }
-
-    /* Custom classes */
-    .header-container {
-        background: linear-gradient(135deg, #0a1628 0%, #0f1f3d 50%, #0a1628 100%);
-        border: 1px solid #1e3a5f;
-        border-radius: 16px;
-        padding: 24px 32px;
-        text-align: center;
-        margin-bottom: 24px;
-        position: relative;
-        overflow: hidden;
-    }
-    .header-container::before {
-        content: '';
-        position: absolute;
-        top: 0; left: 0; right: 0;
-        height: 2px;
-        background: linear-gradient(90deg, transparent, #00d4ff, transparent);
-    }
-    .header-title {
-        font-family: 'Orbitron', monospace;
-        font-size: 1.5rem;
-        font-weight: 800;
-        color: #00d4ff;
-        letter-spacing: 5px;
-        margin: 0;
-        text-shadow: 0 0 20px rgba(0,212,255,0.3);
-    }
-    .header-subtitle {
-        font-family: 'Rajdhani', sans-serif;
-        font-size: 1rem;
-        color: #8892a4;
-        letter-spacing: 3px;
-        margin-top: 8px;
-        text-transform: uppercase;
-    }
-
-    .status-panel {
-        background: var(--bg-card);
-        border: 1px solid var(--border-color);
-        border-radius: 12px;
-        padding: 16px 20px;
-        margin-bottom: 12px;
-    }
-    .status-stable {
-        border-left: 4px solid #00e676 !important;
-    }
-    .status-warning {
-        border-left: 4px solid #ffc107 !important;
-    }
-    .status-critical {
-        border-left: 4px solid #ff1744 !important;
-    }
-
-    .alert-box {
-        border-radius: 10px;
-        padding: 14px 18px;
-        margin: 8px 0;
-        font-family: 'Rajdhani', sans-serif;
-        font-size: 0.95rem;
-        letter-spacing: 0.5px;
-    }
-    .alert-green {
-        background: rgba(0, 230, 118, 0.08);
-        border: 1px solid rgba(0, 230, 118, 0.3);
-        color: #00e676;
-    }
-    .alert-yellow {
-        background: rgba(255, 193, 7, 0.08);
-        border: 1px solid rgba(255, 193, 7, 0.3);
-        color: #ffc107;
-    }
-    .alert-red {
-        background: rgba(255, 23, 68, 0.08);
-        border: 1px solid rgba(255, 23, 68, 0.3);
-        color: #ff1744;
-    }
-
-    .info-card {
-        background: var(--bg-card);
-        border: 1px solid var(--border-color);
-        border-radius: 12px;
-        padding: 20px;
-        margin: 8px 0;
-    }
-
-    .algo-label {
-        background: linear-gradient(135deg, #0d47a1, #1a237e);
-        border: 1px solid #2979ff;
-        border-radius: 8px;
-        padding: 10px 16px;
-        text-align: center;
-        font-family: 'Share Tech Mono', monospace;
-        font-size: 0.85rem;
-        color: #82b1ff;
-        letter-spacing: 1.5px;
-        margin: 12px 0;
-    }
-
-    .timestamp {
-        font-family: 'Share Tech Mono', monospace;
-        font-size: 0.75rem;
-        color: #546e7a;
-        letter-spacing: 1px;
-    }
-
-    /* Plotly chart backgrounds */
-    .js-plotly-plot .plotly .main-svg {
-        background: transparent !important;
-    }
-
-    /* Scrollbar */
-    ::-webkit-scrollbar { width: 6px; height: 6px; }
-    ::-webkit-scrollbar-track { background: var(--bg-primary); }
-    ::-webkit-scrollbar-thumb { background: var(--border-color); border-radius: 3px; }
-    ::-webkit-scrollbar-thumb:hover { background: var(--accent-cyan); }
-
-    /* Progress bar */
-    .stProgress > div > div {
-        background: var(--gradient-cyan) !important;
-    }
+.status-bar {
+    background: linear-gradient(90deg, #0d1525, #1a2332);
+    border: 1px solid #1e3a5f; border-radius: 8px;
+    padding: 10px 20px; margin: 10px 0;
+    font-family: 'Share Tech Mono'; font-size: 0.8rem; color: #00d4ff;
+}
 </style>
 """, unsafe_allow_html=True)
 
 
 # ============================================================
-# DATA DEFINITIONS
+# SESSION STATE
 # ============================================================
-
-EMPLOYEES = [
-    {"id": 1,  "name": "Andi Pratama",    "leave": False, "training": False},
-    {"id": 2,  "name": "Budi Santoso",    "leave": False, "training": False},
-    {"id": 3,  "name": "Citra Dewi",      "leave": True,  "training": False},
-    {"id": 4,  "name": "Dimas Aditya",    "leave": False, "training": True},
-    {"id": 5,  "name": "Eka Putri",       "leave": False, "training": False},
-    {"id": 6,  "name": "Fajar Nugroho",   "leave": False, "training": False},
-    {"id": 7,  "name": "Gita Rahayu",     "leave": False, "training": False},
-    {"id": 8,  "name": "Hendra Wijaya",   "leave": False, "training": False},
-    {"id": 9,  "name": "Intan Permata",   "leave": False, "training": False},
-    {"id": 10, "name": "Joko Susilo",     "leave": False, "training": False},
-    {"id": 11, "name": "Kartika Sari",    "leave": True,  "training": False},
-    {"id": 12, "name": "Lukman Hakim",    "leave": False, "training": False},
-]
-
-DAYS = ["Senin", "Selasa", "Rabu", "Kamis", "Jumat", "Sabtu", "Minggu"]
-
-SHIFTS = {
-    "HIGH": {
-        "Pagi 1":  {"start": 6.0,  "end": 12.0, "hours": 6, "type": "pagi"},
-        "Pagi 2":  {"start": 8.0,  "end": 14.0, "hours": 6, "type": "pagi"},
-        "Siang 1": {"start": 14.0, "end": 18.5, "hours": 4.5, "type": "siang"},
-        "Siang 2": {"start": 15.5, "end": 20.0, "hours": 4.5, "type": "siang"},
-        "Malam 1": {"start": 20.0, "end": 28.0, "hours": 8, "type": "malam"},
-        "Malam 2": {"start": 22.0, "end": 30.0, "hours": 8, "type": "malam"},
-    },
-    "MEDIUM": {
-        "Pagi":  {"start": 6.0,  "end": 12.0, "hours": 6, "type": "pagi"},
-        "Siang": {"start": 12.0, "end": 18.0, "hours": 6, "type": "siang"},
-        "Malam": {"start": 18.0, "end": 23.0, "hours": 5, "type": "malam"},
-    },
-    "LOW": {
-        "Pagi":  {"start": 6.5,  "end": 13.0, "hours": 6.5, "type": "pagi"},
-        "Siang": {"start": 13.0, "end": 19.0, "hours": 6, "type": "siang"},
-    },
+defaults = {
+    "employees": None, "leave_map": None, "schedule": None,
+    "optimized_schedule": None, "fitness_history": None,
+    "avg_fitness_history": None, "optimized_fitness": None,
+    "num_days": 30, "days_info": None, "traffic": "HIGH",
+    "num_employees": 100,
 }
-
-SHIFT_TIME_LABELS = {
-    "HIGH": {
-        "Pagi 1": "06:00–12:00", "Pagi 2": "08:00–14:00",
-        "Siang 1": "14:00–18:30", "Siang 2": "15:30–20:00",
-        "Malam 1": "20:00–04:00", "Malam 2": "22:00–06:00",
-    },
-    "MEDIUM": {
-        "Pagi": "06:00–12:00", "Siang": "12:00–18:00", "Malam": "18:00–23:00",
-    },
-    "LOW": {
-        "Pagi": "06:30–13:00", "Siang": "13:00–19:00",
-    },
-}
+for k, v in defaults.items():
+    if k not in st.session_state:
+        st.session_state[k] = v
 
 
-# ============================================================
-# CONSTRAINT CHECKING
-# ============================================================
-
-def get_shift_end_hour(shift_info):
-    """Return the real end hour, handling overnight shifts."""
-    return shift_info["end"]  # Already encoded as >24 for overnight
-
-
-def check_rest_between_shifts(prev_shift_info, curr_shift_info):
-    """Check minimum 11 hours rest between shifts."""
-    prev_end = get_shift_end_hour(prev_shift_info)
-    curr_start = curr_shift_info["start"]
-    # Next day, so add 24
-    rest_hours = (curr_start + 24) - prev_end
-    return rest_hours >= 11
-
-
-def evaluate_hard_constraints(schedule, traffic, available_employees):
-    """Evaluate hard constraint violations. Returns penalty count."""
-    shifts_def = SHIFTS[traffic]
-    shift_names = list(shifts_def.keys())
-    violations = 0
-    violation_details = []
-
-    max_consecutive_days = 5 if traffic == "HIGH" else 6
-
-    for emp in available_employees:
-        emp_id = emp["id"]
-        consecutive_work = 0
-        night_consecutive = 0
-        rest_required = 0  # days of mandatory rest remaining
-        prev_shift = None
-
-        for day_idx, day in enumerate(DAYS):
-            assigned = schedule.get((emp_id, day_idx), None)
-
-            if assigned is not None and assigned != "OFF":
-                # Safe lookup: skip if shift doesn't exist in current traffic category
-                if assigned not in shifts_def:
-                    continue
-
-                # Check mandatory rest after night shifts
-                if rest_required > 0:
-                    violations += 1
-                    violation_details.append(
-                        f"{emp['name']}: Harus istirahat pada {day} (sisa {rest_required} hari rest setelah malam)"
-                    )
-                    rest_required -= 1
-
-                consecutive_work += 1
-                shift_info = shifts_def[assigned]
-
-                # Check max work hours per shift type
-                if traffic == "HIGH":
-                    max_hours = 10 if shift_info["type"] == "malam" else 8
-                else:
-                    max_hours = 12
-                if shift_info["hours"] > max_hours:
-                    violations += 1
-                    violation_details.append(
-                        f"{emp['name']}: Shift {assigned} pada {day} melebihi {max_hours} jam"
-                    )
-
-                # Check consecutive days
-                if consecutive_work > max_consecutive_days:
-                    violations += 1
-                    violation_details.append(
-                        f"{emp['name']}: Bekerja > {max_consecutive_days} hari berturut pada {day}"
-                    )
-
-                # Night shift logic
-                if shift_info["type"] == "malam":
-                    night_consecutive += 1
-                    if night_consecutive > 2:
-                        violations += 1
-                        violation_details.append(
-                            f"{emp['name']}: > 2 shift malam berturut pada {day}"
-                        )
-                else:
-                    # After night shifts, enforce rest
-                    if night_consecutive == 1:
-                        # After 1 night → need ~30 hours rest (= 1 day OFF)
-                        # But they're working now, so it's a violation if no gap
-                        if prev_shift is not None and prev_shift in shifts_def and shifts_def[prev_shift]["type"] == "malam":
-                            violations += 1
-                            violation_details.append(
-                                f"{emp['name']}: Kurang istirahat 30 jam setelah 1 shift malam pada {day}"
-                            )
-                    elif night_consecutive >= 2:
-                        # After 2 nights → need ~54 hours rest (= 2 days OFF)
-                        violations += 2
-                        violation_details.append(
-                            f"{emp['name']}: Kurang istirahat 54 jam setelah 2 shift malam pada {day}"
-                        )
-                    night_consecutive = 0
-
-                # Check rest between shifts (compare with previous day)
-                if prev_shift is not None and prev_shift != "OFF" and prev_shift in shifts_def:
-                    prev_info = shifts_def[prev_shift]
-                    curr_info = shifts_def[assigned]
-                    if not check_rest_between_shifts(prev_info, curr_info):
-                        violations += 1
-                        violation_details.append(
-                            f"{emp['name']}: Kurang istirahat 11 jam antara {prev_shift} dan {assigned} pada {day}"
-                        )
-
-                prev_shift = assigned
-            else:
-                # Day off
-                if rest_required > 0:
-                    rest_required -= 1
-                # Set rest requirement when transitioning from night shifts
-                if night_consecutive == 1:
-                    rest_required = 0  # 1 day OFF is enough for 30h rest
-                elif night_consecutive >= 2:
-                    rest_required = 1  # Need 1 more day OFF after this one for 54h rest
-                consecutive_work = 0
-                night_consecutive = 0
-                prev_shift = None
-
-    return violations, violation_details
-
-
-# ============================================================
-# FATIGUE MODEL
-# ============================================================
-
-def calculate_fatigue(schedule, traffic, available_employees):
-    """Calculate fatigue score per employee."""
-    shifts_def = SHIFTS[traffic]
-    fatigue_scores = {}
-
-    for emp in available_employees:
-        emp_id = emp["id"]
-        score = 0
-        consecutive = 0
-        night_streak = 0
-
-        for day_idx in range(len(DAYS)):
-            assigned = schedule.get((emp_id, day_idx), None)
-            if assigned is not None and assigned != "OFF":
-                # Safe lookup: skip if shift doesn't exist in current traffic category
-                if assigned not in shifts_def:
-                    consecutive = 0
-                    night_streak = 0
-                    continue
-
-                shift_info = shifts_def[assigned]
-                # Base fatigue by shift type
-                if shift_info["type"] == "pagi":
-                    score += 1
-                elif shift_info["type"] == "siang":
-                    score += 2
-                elif shift_info["type"] == "malam":
-                    score += 3
-                    night_streak += 1
-                    # Escalating penalty for consecutive nights
-                    if night_streak >= 2:
-                        score += 2  # Extra penalty for 2nd+ consecutive night
-
-                if shift_info["type"] != "malam":
-                    # Working right after night shift without rest
-                    if night_streak >= 1:
-                        score += 2  # Post-night fatigue penalty
-                    night_streak = 0
-
-                consecutive += 1
-                # Consecutive work bonus
-                if consecutive > 1:
-                    score += 2
-            else:
-                consecutive = 0
-                night_streak = 0
-
-        fatigue_scores[emp_id] = score
-
-    return fatigue_scores
-
+def get_cell_class(val, traffic):
+    """Return CSS class for a cell value."""
+    if val in SHIFTS.get(traffic, {}):
+        t = SHIFTS[traffic][val]["type"]
+        if t == "pagi": return "cell-pagi"
+        if t == "siang": return "cell-siang"
+        if t == "malam": return "cell-malam"
+    if val == "L": return "cell-libur"
+    if val == "CT" or val == "CAP": return "cell-cuti"
+    if val == "DK": return "cell-diklat"
+    if val == "SK": return "cell-sakit"
+    return ""
 
 def get_fatigue_level(score):
-    """Classify fatigue level."""
-    if score <= 10:
-        return "Low", "#00e676"
-    elif score <= 20:
-        return "Medium", "#ffc107"
-    else:
-        return "High", "#ff1744"
+    if score <= 25: return "Low", "#00e676"
+    elif score <= 45: return "Medium", "#ffc107"
+    else: return "High", "#ff1744"
 
 
 # ============================================================
-# HARMONY SEARCH ALGORITHM
+# MAIN
 # ============================================================
-
-def generate_random_schedule(traffic, available_employees):
-    """Generate a single random schedule with smarter initialization."""
-    shifts_def = SHIFTS[traffic]
-    shift_names = list(shifts_def.keys())
-    schedule = {}
-    num_emp = len(available_employees)
-
-    # Track per-employee stats for smarter assignment
-    emp_night_count = {e["id"]: 0 for e in available_employees}
-    emp_work_days = {e["id"]: 0 for e in available_employees}
-
-    for day_idx in range(len(DAYS)):
-        # Ensure every shift type has at least 1 person (round-robin)
-        available_ids = [e["id"] for e in available_employees]
-        random.shuffle(available_ids)
-
-        assigned_today = set()
-
-        # First: fill each shift slot with one person
-        for i, shift_name in enumerate(shift_names):
-            if i < len(available_ids):
-                emp_id = available_ids[i]
-                shift_info = shifts_def[shift_name]
-
-                # Skip night assignment if employee already has 2 nights
-                if shift_info["type"] == "malam" and emp_night_count[emp_id] >= 2:
-                    # Try to find someone else
-                    swapped = False
-                    for alt_id in available_ids[len(shift_names):]:
-                        if alt_id not in assigned_today and emp_night_count[alt_id] < 2:
-                            emp_id = alt_id
-                            swapped = True
-                            break
-                    if not swapped:
-                        emp_id = available_ids[i]  # Fallback
-
-                schedule[(emp_id, day_idx)] = shift_name
-                assigned_today.add(emp_id)
-                emp_work_days[emp_id] = emp_work_days.get(emp_id, 0) + 1
-                if shift_info["type"] == "malam":
-                    emp_night_count[emp_id] += 1
-
-        # Remaining employees: random assignment or OFF
-        for emp in available_employees:
-            emp_id = emp["id"]
-            if emp_id not in assigned_today:
-                # Give OFF if already worked enough days
-                if emp_work_days.get(emp_id, 0) >= 5:
-                    schedule[(emp_id, day_idx)] = "OFF"
-                elif random.random() < 0.25:
-                    schedule[(emp_id, day_idx)] = "OFF"
-                else:
-                    # Pick a non-night shift preferably
-                    non_night = [s for s in shift_names if shifts_def[s]["type"] != "malam"]
-                    if non_night and random.random() < 0.7:
-                        schedule[(emp_id, day_idx)] = random.choice(non_night)
-                    else:
-                        if emp_night_count[emp_id] < 2:
-                            schedule[(emp_id, day_idx)] = random.choice(shift_names)
-                        else:
-                            schedule[(emp_id, day_idx)] = random.choice(non_night) if non_night else "OFF"
-                    if schedule[(emp_id, day_idx)] != "OFF":
-                        emp_work_days[emp_id] = emp_work_days.get(emp_id, 0) + 1
-                        if schedule[(emp_id, day_idx)] in shifts_def and shifts_def[schedule[(emp_id, day_idx)]]["type"] == "malam":
-                            emp_night_count[emp_id] += 1
-
-    return schedule
-
-
-def fitness_function(schedule, traffic, available_employees):
-    """
-    Evaluate fitness of a schedule.
-    Lower = better.
-    Combines hard constraint violations + soft constraint penalties + fatigue.
-    """
-    # Hard constraints
-    hard_violations, _ = evaluate_hard_constraints(schedule, traffic, available_employees)
-
-    # Fatigue
-    fatigue_scores = calculate_fatigue(schedule, traffic, available_employees)
-    total_fatigue = sum(fatigue_scores.values())
-    max_fatigue = max(fatigue_scores.values()) if fatigue_scores else 0
-    fatigue_variance = np.var(list(fatigue_scores.values())) if fatigue_scores else 0
-
-    # Night shift count
-    shifts_def = SHIFTS[traffic]
-    night_count = 0
-    for key, val in schedule.items():
-        if val != "OFF" and val in shifts_def:
-            if shifts_def[val]["type"] == "malam":
-                night_count += 1
-
-    # Workload distribution (variance of shifts per employee)
-    shift_counts = {}
-    for emp in available_employees:
-        emp_id = emp["id"]
-        count = sum(1 for d in range(len(DAYS))
-                    if schedule.get((emp_id, d)) not in [None, "OFF"])
-        shift_counts[emp_id] = count
-    workload_variance = np.var(list(shift_counts.values())) if shift_counts else 0
-
-    # Coverage: ensure each day has minimum staff AND each shift slot is filled
-    shift_types = list(shifts_def.keys())
-    coverage_penalty = 0
-    for day_idx in range(len(DAYS)):
-        day_staff = sum(1 for emp in available_employees
-                       if schedule.get((emp["id"], day_idx)) not in [None, "OFF"])
-        if day_staff < len(shift_types):
-            coverage_penalty += (len(shift_types) - day_staff) * 10
-
-        # Check each shift type has at least 1 person assigned
-        for shift_name in shift_types:
-            has_person = any(
-                schedule.get((emp["id"], day_idx)) == shift_name
-                for emp in available_employees
-            )
-            if not has_person:
-                coverage_penalty += 8  # Penalty for unfilled shift slot
-
-    # Combined fitness (lower is better)
-    fitness = (
-        hard_violations * 500 +       # Very heavy penalty for violations
-        total_fatigue * 3 +            # Minimize total fatigue
-        max_fatigue * 15 +             # Strongly minimize peak fatigue
-        fatigue_variance * 8 +         # Strongly penalize uneven distribution
-        night_count * 3 +              # Minimize night shifts
-        workload_variance * 5 +        # Even workload
-        coverage_penalty               # Ensure coverage
-    )
-
-    return fitness
-
-
-def harmony_search(traffic, available_employees, hms=15, hmcr=0.85, par=0.35,
-                   max_iter=200, progress_callback=None, initial_schedule=None):
-    """
-    Harmony Search Algorithm for ATC scheduling.
-
-    Parameters:
-    - hms: Harmony Memory Size
-    - hmcr: Harmony Memory Considering Rate
-    - par: Pitch Adjusting Rate
-    - max_iter: Maximum iterations
-    - initial_schedule: Seed schedule to guarantee improvement
-    """
-    shifts_def = SHIFTS[traffic]
-    shift_names = list(shifts_def.keys())
-    options = shift_names + ["OFF"]
-
-    # Step 1: Initialize Harmony Memory (seed with initial schedule)
-    harmony_memory = []
-    if initial_schedule:
-        init_fit = fitness_function(initial_schedule, traffic, available_employees)
-        harmony_memory.append((copy.deepcopy(initial_schedule), init_fit))
-    for _ in range(hms - len(harmony_memory)):
-        schedule = generate_random_schedule(traffic, available_employees)
-        fit = fitness_function(schedule, traffic, available_employees)
-        harmony_memory.append((schedule, fit))
-
-    # Sort by fitness (ascending = better)
-    harmony_memory.sort(key=lambda x: x[1])
-
-    best_fitness_history = []
-    avg_fitness_history = []
-
-    # Step 2: Iterate
-    for iteration in range(max_iter):
-        new_harmony = {}
-
-        for emp in available_employees:
-            emp_id = emp["id"]
-            for day_idx in range(len(DAYS)):
-                if random.random() < hmcr:
-                    # Pick from harmony memory
-                    mem_idx = random.randint(0, hms - 1)
-                    value = harmony_memory[mem_idx][0].get((emp_id, day_idx), "OFF")
-
-                    # Pitch adjustment
-                    if random.random() < par:
-                        # Slight modification
-                        if random.random() < 0.5 and value != "OFF":
-                            # Change to adjacent shift
-                            idx = shift_names.index(value) if value in shift_names else 0
-                            delta = random.choice([-1, 1])
-                            new_idx = max(0, min(len(shift_names) - 1, idx + delta))
-                            value = shift_names[new_idx]
-                        else:
-                            value = random.choice(options)
-
-                    new_harmony[(emp_id, day_idx)] = value
-                else:
-                    # Random selection
-                    new_harmony[(emp_id, day_idx)] = random.choice(options)
-
-        new_fit = fitness_function(new_harmony, traffic, available_employees)
-
-        # Replace worst if better
-        worst_fit = harmony_memory[-1][1]
-        if new_fit < worst_fit:
-            harmony_memory[-1] = (new_harmony, new_fit)
-            harmony_memory.sort(key=lambda x: x[1])
-
-        best_fitness_history.append(harmony_memory[0][1])
-        avg_fitness_history.append(np.mean([h[1] for h in harmony_memory]))
-
-        if progress_callback:
-            progress_callback(iteration, max_iter, harmony_memory[0][1])
-
-    best_schedule, best_fitness = harmony_memory[0]
-    return best_schedule, best_fitness, best_fitness_history, avg_fitness_history
-
-
-# ============================================================
-# HELPER FUNCTIONS
-# ============================================================
-
-def get_available_employees():
-    """Filter out employees on leave or training."""
-    return [e for e in EMPLOYEES if not e["leave"] and not e["training"]]
-
-
-def schedule_to_dataframe(schedule, traffic, available_employees):
-    """Convert schedule dict to a displayable DataFrame."""
-    shifts_def = SHIFTS[traffic]
-    rows = []
-    for emp in available_employees:
-        row = {"Pegawai": emp["name"]}
-        for day_idx, day in enumerate(DAYS):
-            val = schedule.get((emp["id"], day_idx), "OFF")
-            row[day] = val if val else "OFF"
-        rows.append(row)
-    return pd.DataFrame(rows)
-
-
-def get_shift_distribution(schedule, traffic, available_employees):
-    """Count how many of each shift type are used."""
-    shifts_def = SHIFTS[traffic]
-    dist = {}
-    for key, val in schedule.items():
-        if val != "OFF" and val is not None:
-            dist[val] = dist.get(val, 0) + 1
-    return dist
-
-
-def generate_recommendations(fatigue_scores, schedule, traffic, available_employees):
-    """Generate actionable recommendations."""
-    recs = []
-    shifts_def = SHIFTS[traffic]
-
-    # High fatigue employees
-    for emp in available_employees:
-        score = fatigue_scores.get(emp["id"], 0)
-        level, _ = get_fatigue_level(score)
-        if level == "High":
-            recs.append({
-                "type": "critical",
-                "icon": "🔴",
-                "message": f"{emp['name']} memiliki fatigue tinggi (skor: {score}). "
-                           f"Rekomendasikan pengurangan shift malam dan penambahan hari libur."
-            })
-        elif level == "Medium":
-            recs.append({
-                "type": "warning",
-                "icon": "🟡",
-                "message": f"{emp['name']} memiliki fatigue sedang (skor: {score}). "
-                           f"Pertimbangkan redistribusi beban kerja."
-            })
-
-    # Night shift concentration
-    night_employees = {}
-    for emp in available_employees:
-        emp_id = emp["id"]
-        nights = sum(1 for d in range(len(DAYS))
-                    if schedule.get((emp_id, d)) not in [None, "OFF"]
-                    and schedule.get((emp_id, d)) in shifts_def
-                    and shifts_def[schedule.get((emp_id, d))]["type"] == "malam")
-        if nights >= 3:
-            night_employees[emp["name"]] = nights
-
-    if night_employees:
-        for name, count in night_employees.items():
-            recs.append({
-                "type": "warning",
-                "icon": "🌙",
-                "message": f"{name} memiliki {count} shift malam dalam seminggu. "
-                           f"Sebaiknya didistribusikan ke pegawai lain."
-            })
-
-    # Coverage check
-    for day_idx, day in enumerate(DAYS):
-        staff = sum(1 for emp in available_employees
-                   if schedule.get((emp["id"], day_idx)) not in [None, "OFF"])
-        if staff < 3:
-            recs.append({
-                "type": "critical",
-                "icon": "⚠️",
-                "message": f"Hari {day} hanya memiliki {staff} pegawai. Minimum 3 diperlukan."
-            })
-
-    if not recs:
-        recs.append({
-            "type": "stable",
-            "icon": "✅",
-            "message": "Semua parameter dalam batas normal. Jadwal optimal."
-        })
-
-    return recs
-
-
-def generate_ai_explanation(fatigue_scores, schedule, traffic, available_employees):
-    """Generate AI-style explanation of fatigue causes."""
-    shifts_def = SHIFTS[traffic]
-    explanations = []
-
-    for emp in available_employees:
-        emp_id = emp["id"]
-        score = fatigue_scores.get(emp_id, 0)
-        level, _ = get_fatigue_level(score)
-
-        if level in ["Medium", "High"]:
-            causes = []
-            night_count = 0
-            consecutive = 0
-            max_consecutive = 0
-
-            for d in range(len(DAYS)):
-                assigned = schedule.get((emp_id, d))
-                if assigned not in [None, "OFF"]:
-                    consecutive += 1
-                    max_consecutive = max(max_consecutive, consecutive)
-                    if assigned in shifts_def and shifts_def[assigned]["type"] == "malam":
-                        night_count += 1
-                else:
-                    consecutive = 0
-
-            if night_count >= 2:
-                causes.append(f"terdapat {night_count} shift malam yang meningkatkan akumulasi kelelahan")
-            if max_consecutive >= 4:
-                causes.append(f"bekerja {max_consecutive} hari berturut-turut tanpa istirahat memadai")
-
-            total_shifts = sum(1 for d in range(len(DAYS))
-                             if schedule.get((emp_id, d)) not in [None, "OFF"])
-            if total_shifts >= 6:
-                causes.append(f"total {total_shifts} shift dalam seminggu melebihi batas ideal")
-
-            if causes:
-                explanation = (
-                    f"**{emp['name']}** (Fatigue: {level}, Skor: {score}): "
-                    + "; ".join(causes) + "."
-                )
-                explanations.append(explanation)
-
-    return explanations
-
-
-# ============================================================
-# STREAMLIT UI
-# ============================================================
-
 def main():
-    # ---- HEADER ----
-    st.markdown("""
-    <div class="header-container">
-        <p class="header-title">✈️ AIRNAV OPERATION SYSTEM</p>
-        <p class="header-subtitle">ATC SCHEDULING CONTROL PANEL</p>
-    </div>
-    """, unsafe_allow_html=True)
-
     # ---- SIDEBAR ----
     with st.sidebar:
         st.markdown("""
-        <div style="text-align:center; margin-bottom:20px;">
-            <span style="font-family:'Orbitron',monospace; font-size:1.1rem; color:#00d4ff;
-                         letter-spacing:2px;">CONTROL PANEL</span>
-        </div>
-        """, unsafe_allow_html=True)
+        <div style="text-align:center; padding:10px;">
+            <h2 style="font-family:Rajdhani; margin:0;">✈️ AIRNAV ATC</h2>
+            <p style="font-family:Share Tech Mono; color:#00d4ff; font-size:0.8rem;">
+            SCHEDULING SYSTEM V2</p>
+        </div>""", unsafe_allow_html=True)
+
+        st.markdown("---")
+        st.markdown("### 📡 KONFIGURASI")
+
+        traffic = st.selectbox("Traffic Category", ["HIGH", "MEDIUM", "LOW"],
+                               index=["HIGH", "MEDIUM", "LOW"].index(st.session_state.traffic))
+        if traffic != st.session_state.traffic:
+            st.session_state.traffic = traffic
+            st.session_state.schedule = None
+            st.session_state.optimized_schedule = None
+
+        num_emp = st.number_input("Jumlah Pegawai", min_value=10, max_value=1000,
+                                  value=st.session_state.num_employees, step=10)
+        st.session_state.num_employees = num_emp
+
+        col_y, col_m = st.columns(2)
+        with col_y:
+            year = st.number_input("Tahun", 2025, 2030, 2026)
+        with col_m:
+            month = st.number_input("Bulan", 1, 12, 6)
+
+        num_days, days_info = get_month_info(year, month)
+        st.session_state.num_days = num_days
+        st.session_state.days_info = days_info
+
+        # Shift Info
+        st.markdown("### 📋 SHIFT INFO")
+        shifts_def = SHIFTS[traffic]
+        for code, info in shifts_def.items():
+            emoji = "🟢" if info["type"] == "pagi" else "🟡" if info["type"] == "siang" else "🔴"
+            st.markdown(f"{emoji} **{code}** — {info['label']} ({info['start']:.0f}:00-{info['end'] % 24:.0f}:00, {info['hours']}j)")
 
         st.markdown("---")
 
-        # Traffic Category
-        traffic_category = st.selectbox(
-            "📡 TRAFFIC CATEGORY",
-            ["HIGH", "MEDIUM", "LOW"],
-            index=0,
-            help="Pilih kategori traffic bandara"
-        )
+        # GENERATE
+        if st.button("🔄 GENERATE DATA & SCHEDULE", use_container_width=True, type="primary"):
+            seed = random.randint(0, 999999)
+            emps = generate_employees(num_emp, seed)
+            leave = generate_leave_schedule(emps, num_days, seed + 1)
+            sched = random_schedule(traffic, emps, num_days, leave)
 
-        st.markdown("---")
-
-        # Shift Information
-        st.markdown(f"### 📋 SHIFT INFO — {traffic_category}")
-        for shift_name, time_label in SHIFT_TIME_LABELS[traffic_category].items():
-            shift_type = SHIFTS[traffic_category][shift_name]["type"]
-            if shift_type == "pagi":
-                emoji = "🌅"
-                color = "#00e676"
-            elif shift_type == "siang":
-                emoji = "☀️"
-                color = "#ffc107"
-            else:
-                emoji = "🌙"
-                color = "#ff1744"
-            st.markdown(
-                f'<span style="color:{color}; font-family:Share Tech Mono, monospace;">'
-                f'{emoji} {shift_name}: {time_label}</span>',
-                unsafe_allow_html=True
-            )
-
-        st.markdown("---")
-
-        # Employee Status
-        st.markdown("### 👥 PERSONNEL STATUS")
-        available = get_available_employees()
-        on_leave = [e for e in EMPLOYEES if e["leave"]]
-        on_training = [e for e in EMPLOYEES if e["training"]]
-
-        st.markdown(
-            f'<span style="color:#00e676; font-family:Share Tech Mono;">● Active: {len(available)}</span>',
-            unsafe_allow_html=True
-        )
-        st.markdown(
-            f'<span style="color:#ffc107; font-family:Share Tech Mono;">● Cuti: {len(on_leave)}</span>',
-            unsafe_allow_html=True
-        )
-        st.markdown(
-            f'<span style="color:#2979ff; font-family:Share Tech Mono;">● Diklat: {len(on_training)}</span>',
-            unsafe_allow_html=True
-        )
-
-        if on_leave:
-            with st.expander("Pegawai Cuti"):
-                for e in on_leave:
-                    st.write(f"• {e['name']}")
-        if on_training:
-            with st.expander("Pegawai Diklat"):
-                for e in on_training:
-                    st.write(f"• {e['name']}")
-
-        st.markdown("---")
-
-        # Actions
-        st.markdown("### ⚡ ACTIONS")
-        btn_generate = st.button("🔄 GENERATE SCHEDULE", use_container_width=True)
-        btn_optimize = st.button("🚀 RUN OPTIMIZATION", use_container_width=True)
-
-        st.markdown("---")
-
-        # Algorithm label
-        st.markdown("""
-        <div class="algo-label">
-            🧬 OPTIMIZATION USING<br>HARMONY SEARCH ALGORITHM
-        </div>
-        """, unsafe_allow_html=True)
-
-        # Timestamp
-        st.markdown(
-            f'<div class="timestamp">LAST UPDATE: {datetime.now().strftime("%Y-%m-%d %H:%M:%S")}</div>',
-            unsafe_allow_html=True
-        )
-
-
-
-    # ---- SESSION STATE ----
-    if "schedule" not in st.session_state:
-        st.session_state.schedule = None
-    if "optimized_schedule" not in st.session_state:
-        st.session_state.optimized_schedule = None
-    if "fitness_history" not in st.session_state:
-        st.session_state.fitness_history = None
-    if "avg_fitness_history" not in st.session_state:
-        st.session_state.avg_fitness_history = None
-    if "initial_fitness" not in st.session_state:
-        st.session_state.initial_fitness = None
-    if "optimized_fitness" not in st.session_state:
-        st.session_state.optimized_fitness = None
-    if "current_traffic" not in st.session_state:
-        st.session_state.current_traffic = None
-
-    # Clear schedule if traffic category changed (prevents KeyError from mismatched shift names)
-    if st.session_state.current_traffic != traffic_category:
-        st.session_state.schedule = None
-        st.session_state.optimized_schedule = None
-        st.session_state.fitness_history = None
-        st.session_state.avg_fitness_history = None
-        st.session_state.initial_fitness = None
-        st.session_state.optimized_fitness = None
-        st.session_state.current_traffic = traffic_category
-
-    available = get_available_employees()
-
-    # ---- GENERATE SCHEDULE ----
-    if btn_generate:
-        with st.spinner("Generating initial schedule..."):
-            schedule = generate_random_schedule(traffic_category, available)
-            st.session_state.schedule = schedule
+            st.session_state.employees = emps
+            st.session_state.leave_map = leave
+            st.session_state.schedule = sched
             st.session_state.optimized_schedule = None
             st.session_state.fitness_history = None
-            st.session_state.avg_fitness_history = None
-            st.session_state.initial_fitness = fitness_function(
-                schedule, traffic_category, available
-            )
-            st.session_state.optimized_fitness = None
-            st.session_state.current_traffic = traffic_category
-        st.rerun()
-
-    # ---- RUN OPTIMIZATION ----
-    if btn_optimize:
-        if st.session_state.schedule is None:
-            st.warning("⚠️ Generate jadwal terlebih dahulu sebelum menjalankan optimasi.")
-        else:
-            progress_bar = st.progress(0, text="Initializing Harmony Search Algorithm...")
-            status_text = st.empty()
-
-            def update_progress(iteration, max_iter, best_fit):
-                pct = (iteration + 1) / max_iter
-                progress_bar.progress(
-                    pct,
-                    text=f"Iteration {iteration+1}/{max_iter} | Best Fitness: {best_fit:.1f}"
-                )
-
-            optimized, opt_fitness, fit_hist, avg_hist = harmony_search(
-                traffic_category, available,
-                hms=20, hmcr=0.88, par=0.35, max_iter=300,
-                progress_callback=update_progress,
-                initial_schedule=st.session_state.schedule
-            )
-
-            st.session_state.optimized_schedule = optimized
-            st.session_state.fitness_history = fit_hist
-            st.session_state.avg_fitness_history = avg_hist
-            st.session_state.optimized_fitness = opt_fitness
-            progress_bar.empty()
             st.rerun()
 
-    # ---- KPI PANEL ----
-    active_schedule = (st.session_state.optimized_schedule
-                       if st.session_state.optimized_schedule
-                       else st.session_state.schedule)
+        # OPTIMIZE
+        if st.session_state.schedule and st.session_state.employees and not st.session_state.optimized_schedule:
+            if st.button("🚀 RUN OPTIMIZATION (Harmony Search)", use_container_width=True):
+                emps_opt = st.session_state.employees
+                leave_opt = st.session_state.leave_map or {}
+                progress = st.progress(0, text="Initializing Harmony Search...")
 
-    if active_schedule:
-        fatigue = calculate_fatigue(active_schedule, traffic_category, available)
-        high_fatigue = sum(1 for s in fatigue.values() if get_fatigue_level(s)[0] == "High")
-        shifts_def = SHIFTS[traffic_category]
-        night_shifts = sum(1 for k, v in active_schedule.items()
-                         if v not in [None, "OFF"] and v in shifts_def
-                         and shifts_def[v]["type"] == "malam")
+                def cb(it, mx, best):
+                    progress.progress((it+1)/mx, text=f"Iterasi {it+1}/{mx} | Best Fitness: {best:.0f}")
 
-        # System status
-        if high_fatigue == 0:
-            sys_status = "STABLE"
-            status_class = "status-stable"
-            status_color = "#00e676"
-        elif high_fatigue <= 2:
-            sys_status = "WARNING"
-            status_class = "status-warning"
-            status_color = "#ffc107"
-        else:
-            sys_status = "CRITICAL"
-            status_class = "status-critical"
-            status_color = "#ff1744"
+                opt, opt_fit, bh, ah = harmony_search(
+                    traffic, emps_opt, num_days, leave_opt,
+                    initial_schedule=st.session_state.schedule,
+                    progress_callback=cb,
+                )
+                st.session_state.optimized_schedule = opt
+                st.session_state.fitness_history = bh
+                st.session_state.avg_fitness_history = ah
+                st.session_state.optimized_fitness = opt_fit
+                progress.empty()
+                st.rerun()
 
-        # Status bar
-        st.markdown(f"""
-        <div class="status-panel {status_class}">
-            <span style="font-family:'Share Tech Mono',monospace; color:{status_color}; font-size:0.9rem;">
-                ● SYSTEM STATUS: {sys_status}
-            </span>
-            <span style="float:right; font-family:'Share Tech Mono',monospace; color:#546e7a; font-size:0.75rem;">
-                TRAFFIC: {traffic_category} | MODE: {"OPTIMIZED" if st.session_state.optimized_schedule else "INITIAL"}
-            </span>
-        </div>
-        """, unsafe_allow_html=True)
+        if st.session_state.optimized_schedule:
+            st.success("✅ Jadwal telah dioptimasi!")
 
-        # KPI Metrics
-        col1, col2, col3, col4 = st.columns(4)
-        with col1:
-            st.metric("👥 Total Active Personnel", len(available),
-                      delta=f"-{len(EMPLOYEES) - len(available)} unavailable")
-        with col2:
-            st.metric("⚠️ High Fatigue Personnel", high_fatigue,
-                      delta=f"of {len(available)}", delta_color="inverse")
-        with col3:
-            st.metric("🌙 Night Shifts Assigned", night_shifts)
-        with col4:
-            if st.session_state.optimized_fitness:
-                improvement = st.session_state.initial_fitness - st.session_state.optimized_fitness
-                pct = (improvement / st.session_state.initial_fitness * 100) if st.session_state.initial_fitness else 0
-                st.metric("📊 Fitness Score", f"{st.session_state.optimized_fitness:.0f}",
-                          delta=f"-{improvement:.0f} ({pct:.1f}%)")
-            elif st.session_state.initial_fitness:
-                st.metric("📊 Fitness Score", f"{st.session_state.initial_fitness:.0f}",
-                          delta="Initial (unoptimized)")
-            else:
-                st.metric("📊 Fitness Score", "N/A")
+        # Stats
+        if st.session_state.employees:
+            emps = st.session_state.employees
+            leave = st.session_state.leave_map or {}
+            twr = sum(1 for e in emps if e["sector"] == "TWR")
+            app = sum(1 for e in emps if e["sector"] == "APP")
+            ct = len(set(k[0] for k, v in leave.items() if v == "CT"))
+            dk = len(set(k[0] for k, v in leave.items() if v == "DK"))
+            sk = len(set(k[0] for k, v in leave.items() if v == "SK"))
 
-        # ---- MAIN TABS ----
+            st.markdown("### 👥 PERSONNEL")
+            st.markdown(f"Total: **{len(emps)}** pegawai")
+            st.markdown(f"🔵 TWR: **{twr}** | 🟢 APP: **{app}**")
+            st.markdown(f"📅 Cuti: **{ct}** | 📚 Diklat: **{dk}** | 🏥 Sakit: **{sk}**")
+
+    # ---- HEADER ----
+    now = datetime.now().strftime("%d/%m/%Y %H:%M:%S")
+    st.markdown(f"""
+    <div class="status-bar">
+        📡 AIRNAV ATC SCHEDULING SYSTEM V2 &nbsp;|&nbsp;
+        🕐 {now} &nbsp;|&nbsp;
+        📊 Traffic: {traffic} &nbsp;|&nbsp;
+        👥 {st.session_state.num_employees} Pegawai &nbsp;|&nbsp;
+        📅 {num_days} Hari
+    </div>""", unsafe_allow_html=True)
+
+    # ---- KPI ----
+    active = st.session_state.optimized_schedule or st.session_state.schedule
+    if active and st.session_state.employees:
+        emps = st.session_state.employees
+        fatigue = calculate_fatigue(active, traffic, emps, num_days)
+        violations = evaluate_hard_constraints(active, traffic, emps, num_days)
+        fit = fitness_function(active, traffic, emps, num_days)
+        high_fat = sum(1 for s in fatigue.values() if get_fatigue_level(s)[0] == "High")
+
+        c1, c2, c3, c4, c5 = st.columns(5)
+        for col, label, value, color in [
+            (c1, "FITNESS SCORE", f"{fit:.0f}", "#00d4ff"),
+            (c2, "VIOLATIONS", str(violations), "#ff1744" if violations > 0 else "#00e676"),
+            (c3, "ACTIVE STAFF", str(len(emps)), "#42a5f5"),
+            (c4, "HIGH FATIGUE", str(high_fat), "#ff1744" if high_fat > 0 else "#00e676"),
+            (c5, "STATUS", "OPTIMIZED" if st.session_state.optimized_schedule else "INITIAL",
+             "#00e676" if st.session_state.optimized_schedule else "#ffc107"),
+        ]:
+            col.markdown(f"""
+            <div class="kpi-card">
+                <div class="kpi-value" style="color:{color};">{value}</div>
+                <div class="kpi-label">{label}</div>
+            </div>""", unsafe_allow_html=True)
+
+        # ---- TABS ----
         tab1, tab2, tab3, tab4, tab5 = st.tabs([
-            "📋 SCHEDULE GRID",
-            "📊 FATIGUE ANALYSIS",
-            "🔄 OPTIMIZATION RESULT",
-            "💡 RECOMMENDATIONS",
-            "🤖 AI EXPLANATION"
+            "📋 SCHEDULE GRID", "📊 FATIGUE ANALYSIS",
+            "🔄 OPTIMIZATION RESULT", "💡 RECOMMENDATIONS", "🤖 AI EXPLANATION"
         ])
 
-        # ========== TAB 1: SCHEDULE GRID ==========
+        # ---- TAB 1: SCHEDULE GRID ----
         with tab1:
-            st.markdown("### 📋 SCHEDULE GRID — WEEKLY ROSTER")
+            st.markdown("### 📋 Jadwal Dinas ATC")
+            days_info = st.session_state.days_info
 
-            df = schedule_to_dataframe(active_schedule, traffic_category, available)
+            # Sector filter
+            sector_filter = st.selectbox("Filter Sektor:", ["ALL"] + SECTORS, key="sector_f")
 
-            # Build styled HTML table for control-room look
-            def get_shift_cell_style(val):
-                if val == "OFF":
-                    return "background-color:#1a2332; color:#546e7a;"
-                shifts_def_local = SHIFTS[traffic_category]
-                if val in shifts_def_local:
-                    stype = shifts_def_local[val]["type"]
-                    if stype == "pagi":
-                        return "background-color:#0d3b1e; color:#00e676;"
-                    elif stype == "siang":
-                        return "background-color:#3e2723; color:#ffc107;"
-                    elif stype == "malam":
-                        return "background-color:#3b0a0a; color:#ff5252;"
-                return "color:#8892a4;"
+            filtered = emps if sector_filter == "ALL" else [e for e in emps if e["sector"] == sector_filter]
 
-            html_table = '<table style="width:100%; border-collapse:collapse; font-family:Share Tech Mono,monospace; font-size:0.85rem;">'
-            # Header
-            html_table += '<tr>'
-            for col in df.columns:
-                html_table += (
-                    f'<th style="background:#0f1629; color:#00d4ff; padding:10px 8px; '
-                    f'font-family:Orbitron,monospace; font-size:0.75rem; letter-spacing:1px; '
-                    f'text-transform:uppercase; text-align:center; border-bottom:2px solid #1e3a5f;">{col}</th>'
-                )
-            html_table += '</tr>'
-            # Rows
-            for _, row in df.iterrows():
-                html_table += '<tr>'
-                for col in df.columns:
-                    val = row[col]
-                    if col == "Pegawai":
-                        html_table += (
-                            f'<td style="padding:8px 12px; color:#e0e6ed; font-weight:600; '
-                            f'border-bottom:1px solid #1e3a5f; text-align:left; white-space:nowrap;">{val}</td>'
-                        )
-                    else:
-                        cell_style = get_shift_cell_style(val)
-                        html_table += (
-                            f'<td style="padding:8px 12px; text-align:center; font-weight:600; '
-                            f'border-bottom:1px solid #1e3a5f; {cell_style}">{val}</td>'
-                        )
-                html_table += '</tr>'
-            html_table += '</table>'
+            # Pagination
+            page_size = 50
+            total_pages = max(1, (len(filtered) - 1) // page_size + 1)
+            page = st.number_input("Halaman", 1, total_pages, 1, key="page_grid") - 1
+            start_i = page * page_size
+            page_emps = filtered[start_i:start_i + page_size]
 
-            st.markdown(
-                f'<div style="background:#141b2d; border:1px solid #1e3a5f; border-radius:12px; '
-                f'padding:16px; overflow-x:auto;">{html_table}</div>',
-                unsafe_allow_html=True
-            )
+            # Build HTML table
+            header = "<tr><th>NO</th><th>ID</th><th>INI</th><th>SEKTOR</th>"
+            for di in days_info:
+                weekend_cls = ' class="cell-weekend"' if di["is_weekend"] else ""
+                header += f'<th{weekend_cls}>{di["date"]}<br>{di["day"]}</th>'
+            header += "<th>JML</th></tr>"
 
-            # Legend
-            legend_cols = st.columns(4)
-            with legend_cols[0]:
-                st.markdown(
-                    '<span style="color:#00e676; font-family:Share Tech Mono;">🟢 Pagi (Morning)</span>',
-                    unsafe_allow_html=True
-                )
-            with legend_cols[1]:
-                st.markdown(
-                    '<span style="color:#ffc107; font-family:Share Tech Mono;">🟡 Siang (Afternoon)</span>',
-                    unsafe_allow_html=True
-                )
-            with legend_cols[2]:
-                st.markdown(
-                    '<span style="color:#ff5252; font-family:Share Tech Mono;">🔴 Malam (Night)</span>',
-                    unsafe_allow_html=True
-                )
-            with legend_cols[3]:
-                st.markdown(
-                    '<span style="color:#546e7a; font-family:Share Tech Mono;">⚫ OFF (Day Off)</span>',
-                    unsafe_allow_html=True
-                )
-
-            # Constraint violations
-            violations, details = evaluate_hard_constraints(
-                active_schedule, traffic_category, available
-            )
-            if violations > 0:
-                with st.expander(f"⚠️ Hard Constraint Violations: {violations}", expanded=False):
-                    for d in details[:15]:
-                        st.markdown(f"- {d}")
-            else:
-                st.markdown("""
-                <div class="alert-box alert-green">
-                    ✅ No hard constraint violations detected. Schedule is compliant.
-                </div>
-                """, unsafe_allow_html=True)
-
-        # ========== TAB 2: FATIGUE ANALYSIS ==========
-        with tab2:
-            st.markdown("### 📊 FATIGUE ANALYSIS")
-
-            fatigue_scores = calculate_fatigue(active_schedule, traffic_category, available)
-
-            # Fatigue bar chart
-            names = [e["name"] for e in available]
-            scores = [fatigue_scores.get(e["id"], 0) for e in available]
-            levels = [get_fatigue_level(s)[0] for s in scores]
-            colors = [get_fatigue_level(s)[1] for s in scores]
-
-            fig_fatigue = go.Figure()
-            fig_fatigue.add_trace(go.Bar(
-                x=names, y=scores,
-                marker_color=colors,
-                text=scores,
-                textposition='outside',
-                textfont=dict(family="Share Tech Mono", size=12, color="#e0e6ed"),
-            ))
-            fig_fatigue.add_hline(y=10, line_dash="dash", line_color="#00e676",
-                                annotation_text="Low Threshold", annotation_position="top right",
-                                annotation_font=dict(color="#00e676", size=10))
-            fig_fatigue.add_hline(y=20, line_dash="dash", line_color="#ffc107",
-                                annotation_text="Medium Threshold", annotation_position="top right",
-                                annotation_font=dict(color="#ffc107", size=10))
-            fig_fatigue.update_layout(
-                plot_bgcolor='rgba(0,0,0,0)',
-                paper_bgcolor='rgba(0,0,0,0)',
-                font=dict(family="Rajdhani", color="#e0e6ed"),
-                xaxis=dict(
-                    tickangle=-45, showgrid=False,
-                    tickfont=dict(size=10)
-                ),
-                yaxis=dict(
-                    title="Fatigue Score",
-                    showgrid=True, gridcolor='rgba(30,58,95,0.5)',
-                ),
-                margin=dict(l=40, r=20, t=40, b=80),
-                height=400,
-            )
-            st.plotly_chart(fig_fatigue, use_container_width=True)
-
-            # Fatigue table
-            st.markdown("#### Fatigue Detail per Pegawai")
-            fatigue_rows = []
-            for emp in available:
-                score = fatigue_scores.get(emp["id"], 0)
-                level, color = get_fatigue_level(score)
-                work_days = sum(1 for d in range(len(DAYS))
-                              if active_schedule.get((emp["id"], d)) not in [None, "OFF"])
-                night_count = sum(
-                    1 for d in range(len(DAYS))
-                    if active_schedule.get((emp["id"], d)) not in [None, "OFF"]
-                    and active_schedule.get((emp["id"], d)) in shifts_def
-                    and shifts_def[active_schedule.get((emp["id"], d))]["type"] == "malam"
-                )
-                fatigue_rows.append({
-                    "Pegawai": emp["name"],
-                    "Fatigue Score": score,
-                    "Level": level,
-                    "Work Days": work_days,
-                    "Night Shifts": night_count,
-                    "Status": "🔴 CRITICAL" if level == "High" else
-                             ("🟡 WARNING" if level == "Medium" else "🟢 NORMAL"),
-                })
-            fatigue_df = pd.DataFrame(fatigue_rows)
-            st.dataframe(fatigue_df, use_container_width=True, height=400)
-
-            # Shift distribution pie chart
-            st.markdown("#### Distribusi Shift")
-            dist = get_shift_distribution(active_schedule, traffic_category, available)
-            if dist:
-                fig_pie = go.Figure(data=[go.Pie(
-                    labels=list(dist.keys()),
-                    values=list(dist.values()),
-                    hole=0.4,
-                    marker=dict(colors=[
-                        "#00e676" if SHIFTS[traffic_category].get(k, {}).get("type") == "pagi"
-                        else "#ffc107" if SHIFTS[traffic_category].get(k, {}).get("type") == "siang"
-                        else "#ff5252"
-                        for k in dist.keys()
-                    ]),
-                    textinfo='label+percent',
-                    textfont=dict(family="Share Tech Mono", size=11, color="#e0e6ed"),
-                )])
-                fig_pie.update_layout(
-                    plot_bgcolor='rgba(0,0,0,0)',
-                    paper_bgcolor='rgba(0,0,0,0)',
-                    font=dict(family="Rajdhani", color="#e0e6ed"),
-                    showlegend=True,
-                    legend=dict(font=dict(color="#8892a4")),
-                    height=380,
-                    margin=dict(l=20, r=20, t=20, b=20),
-                )
-                st.plotly_chart(fig_pie, use_container_width=True)
-
-        # ========== TAB 3: OPTIMIZATION RESULT ==========
-        with tab3:
-            st.markdown("### 🔄 OPTIMIZATION RESULT")
-            st.markdown("""
-            <div class="algo-label">
-                🧬 OPTIMIZATION USING HARMONY SEARCH ALGORITHM
-            </div>
-            """, unsafe_allow_html=True)
-
-            if st.session_state.optimized_schedule and st.session_state.fitness_history:
-                # Before vs after comparison
-                col_a, col_b = st.columns(2)
-
-                with col_a:
-                    st.markdown("#### 📊 Before Optimization")
-                    init_fatigue = calculate_fatigue(
-                        st.session_state.schedule, traffic_category, available
-                    )
-                    st.markdown(f"""
-                    <div class="info-card">
-                        <p style="font-family:Share Tech Mono; color:#ff5252;">
-                            Fitness Score: {st.session_state.initial_fitness:.0f}
-                        </p>
-                        <p style="font-family:Share Tech Mono; color:#8892a4;">
-                            Total Fatigue: {sum(init_fatigue.values())}
-                        </p>
-                        <p style="font-family:Share Tech Mono; color:#8892a4;">
-                            Max Fatigue: {max(init_fatigue.values())}
-                        </p>
-                        <p style="font-family:Share Tech Mono; color:#8892a4;">
-                            Hard Violations: {evaluate_hard_constraints(st.session_state.schedule, traffic_category, available)[0]}
-                        </p>
-                    </div>
-                    """, unsafe_allow_html=True)
-
-                    df_before = schedule_to_dataframe(
-                        st.session_state.schedule, traffic_category, available
-                    )
-                    st.dataframe(df_before, use_container_width=True, height=300)
-
-                with col_b:
-                    st.markdown("#### ✅ After Optimization")
-                    opt_fatigue = calculate_fatigue(
-                        st.session_state.optimized_schedule, traffic_category, available
-                    )
-                    st.markdown(f"""
-                    <div class="info-card" style="border-color: #00e676;">
-                        <p style="font-family:Share Tech Mono; color:#00e676;">
-                            Fitness Score: {st.session_state.optimized_fitness:.0f}
-                        </p>
-                        <p style="font-family:Share Tech Mono; color:#8892a4;">
-                            Total Fatigue: {sum(opt_fatigue.values())}
-                        </p>
-                        <p style="font-family:Share Tech Mono; color:#8892a4;">
-                            Max Fatigue: {max(opt_fatigue.values())}
-                        </p>
-                        <p style="font-family:Share Tech Mono; color:#8892a4;">
-                            Hard Violations: {evaluate_hard_constraints(st.session_state.optimized_schedule, traffic_category, available)[0]}
-                        </p>
-                    </div>
-                    """, unsafe_allow_html=True)
-
-                    df_after = schedule_to_dataframe(
-                        st.session_state.optimized_schedule, traffic_category, available
-                    )
-                    st.dataframe(df_after, use_container_width=True, height=300)
-
-                # Improvement summary
-                improvement = st.session_state.initial_fitness - st.session_state.optimized_fitness
-                pct = (improvement / st.session_state.initial_fitness * 100) if st.session_state.initial_fitness else 0
-                fatigue_reduction = sum(init_fatigue.values()) - sum(opt_fatigue.values())
-
-                imp_col1, imp_col2, imp_col3 = st.columns(3)
-                with imp_col1:
-                    st.metric("Fitness Improvement", f"{improvement:.0f}", f"{pct:.1f}%")
-                with imp_col2:
-                    st.metric("Fatigue Reduction", f"{fatigue_reduction}",
-                              f"Total: {sum(opt_fatigue.values())}")
-                with imp_col3:
-                    v_before = evaluate_hard_constraints(st.session_state.schedule, traffic_category, available)[0]
-                    v_after = evaluate_hard_constraints(st.session_state.optimized_schedule, traffic_category, available)[0]
-                    st.metric("Violations Fixed", f"{v_before - v_after}",
-                              f"Remaining: {v_after}")
-
-                # Convergence chart
-                st.markdown("#### 📈 Convergence Graph")
-                fig_conv = go.Figure()
-                fig_conv.add_trace(go.Scatter(
-                    y=st.session_state.fitness_history,
-                    mode='lines',
-                    name='Best Fitness',
-                    line=dict(color='#00d4ff', width=2),
-                ))
-                fig_conv.add_trace(go.Scatter(
-                    y=st.session_state.avg_fitness_history,
-                    mode='lines',
-                    name='Average Fitness',
-                    line=dict(color='#ffc107', width=1, dash='dot'),
-                ))
-                fig_conv.update_layout(
-                    plot_bgcolor='rgba(0,0,0,0)',
-                    paper_bgcolor='rgba(0,0,0,0)',
-                    font=dict(family="Rajdhani", color="#e0e6ed"),
-                    xaxis=dict(title="Iteration", showgrid=True, gridcolor='rgba(30,58,95,0.3)'),
-                    yaxis=dict(title="Fitness (lower = better)", showgrid=True, gridcolor='rgba(30,58,95,0.3)'),
-                    legend=dict(font=dict(color="#8892a4")),
-                    height=350,
-                    margin=dict(l=40, r=20, t=20, b=40),
-                )
-                st.plotly_chart(fig_conv, use_container_width=True)
-
-                # Before/after fatigue comparison
-                st.markdown("#### 📊 Fatigue Comparison (Before vs After)")
-                comp_names = [e["name"] for e in available]
-                before_scores = [init_fatigue.get(e["id"], 0) for e in available]
-                after_scores = [opt_fatigue.get(e["id"], 0) for e in available]
-
-                fig_comp = go.Figure()
-                fig_comp.add_trace(go.Bar(
-                    x=comp_names, y=before_scores, name="Before",
-                    marker_color="rgba(255,82,82,0.7)",
-                    text=before_scores, textposition='outside',
-                    textfont=dict(size=10, color="#ff5252"),
-                ))
-                fig_comp.add_trace(go.Bar(
-                    x=comp_names, y=after_scores, name="After",
-                    marker_color="rgba(0,230,118,0.7)",
-                    text=after_scores, textposition='outside',
-                    textfont=dict(size=10, color="#00e676"),
-                ))
-                fig_comp.update_layout(
-                    barmode='group',
-                    plot_bgcolor='rgba(0,0,0,0)',
-                    paper_bgcolor='rgba(0,0,0,0)',
-                    font=dict(family="Rajdhani", color="#e0e6ed"),
-                    xaxis=dict(tickangle=-45, showgrid=False, tickfont=dict(size=10)),
-                    yaxis=dict(title="Fatigue Score", showgrid=True, gridcolor='rgba(30,58,95,0.3)'),
-                    legend=dict(font=dict(color="#8892a4")),
-                    height=380,
-                    margin=dict(l=40, r=20, t=20, b=80),
-                )
-                st.plotly_chart(fig_comp, use_container_width=True)
-
-            else:
-                st.info("🔄 Jalankan optimasi untuk melihat perbandingan jadwal sebelum dan sesudah.")
-
-        # ========== TAB 4: RECOMMENDATIONS ==========
-        with tab4:
-            st.markdown("### 💡 RECOMMENDATIONS & ALERTS")
-
-            fatigue_scores = calculate_fatigue(active_schedule, traffic_category, available)
-            recs = generate_recommendations(
-                fatigue_scores, active_schedule, traffic_category, available
-            )
-
-            # Alert panel
-            overall_fatigue = np.mean(list(fatigue_scores.values()))
-            if overall_fatigue <= 8:
-                fatigue_status = "LOW"
-                fatigue_color = "#00e676"
-            elif overall_fatigue <= 15:
-                fatigue_status = "MEDIUM"
-                fatigue_color = "#ffc107"
-            else:
-                fatigue_status = "HIGH"
-                fatigue_color = "#ff1744"
+            rows = ""
+            for emp in page_emps:
+                eid = emp["id"]
+                badge = f'<span class="sector-badge badge-{emp["sector"].lower()}">{emp["sector"]}</span>'
+                row = f"<tr><td>{emp['no']}</td><td>{eid}</td><td><b>{emp['initial']}</b></td><td>{badge}</td>"
+                work_count = 0
+                for d in range(num_days):
+                    val = active.get((eid, d), "L")
+                    cls = get_cell_class(val, traffic)
+                    if days_info[d]["is_weekend"] and not cls:
+                        cls = "cell-weekend"
+                    row += f'<td class="{cls}">{val}</td>'
+                    if val in shifts_def:
+                        work_count += 1
+                row += f"<td><b>{work_count}</b></td></tr>"
+                rows += row
 
             st.markdown(f"""
-            <div class="status-panel" style="border-left: 4px solid {fatigue_color};">
-                <span style="font-family:'Share Tech Mono',monospace; color:{fatigue_color}; font-size:0.9rem;">
-                    ● FATIGUE LEVEL: {fatigue_status}
-                </span>
-                <span style="float:right; font-family:'Share Tech Mono',monospace; color:#546e7a; font-size:0.75rem;">
-                    AVG SCORE: {overall_fatigue:.1f}
-                </span>
-            </div>
-            """, unsafe_allow_html=True)
+            <div style="overflow-x:auto; max-height:600px; overflow-y:auto;">
+                <table class="schedule-table">{header}{rows}</table>
+            </div>""", unsafe_allow_html=True)
 
-            for rec in recs:
-                if rec["type"] == "critical":
-                    css_class = "alert-red"
-                elif rec["type"] == "warning":
-                    css_class = "alert-yellow"
-                else:
-                    css_class = "alert-green"
+            st.caption(f"Menampilkan {len(page_emps)} dari {len(filtered)} pegawai (halaman {page+1}/{total_pages})")
 
-                st.markdown(f"""
-                <div class="alert-box {css_class}">
-                    {rec['icon']} {rec['message']}
-                </div>
-                """, unsafe_allow_html=True)
+        # ---- TAB 2: FATIGUE ANALYSIS ----
+        with tab2:
+            st.markdown("### 📊 Analisis Fatigue")
+            # Show top 30 highest fatigue
+            sorted_fat = sorted(fatigue.items(), key=lambda x: x[1], reverse=True)[:30]
+            names = []
+            scores = []
+            colors = []
+            for eid, sc in sorted_fat:
+                emp = next((e for e in emps if e["id"] == eid), None)
+                if emp:
+                    names.append(f"{emp['initial']} ({emp['sector']})")
+                    scores.append(sc)
+                    colors.append(get_fatigue_level(sc)[1])
 
-            # Overworked staff highlight
-            st.markdown("#### 🔍 Overworked Staff Highlight")
-            overworked = []
-            for emp in available:
-                emp_id = emp["id"]
-                work_days = sum(1 for d in range(len(DAYS))
-                              if active_schedule.get((emp_id, d)) not in [None, "OFF"])
-                score = fatigue_scores.get(emp_id, 0)
-                if work_days >= 6 or score >= 16:
-                    overworked.append({
-                        "Pegawai": emp["name"],
-                        "Work Days": work_days,
-                        "Fatigue Score": score,
-                        "Status": "🔴 OVERWORKED" if score >= 15 else "🟡 AT RISK"
-                    })
-
-            if overworked:
-                ow_df = pd.DataFrame(overworked)
-                st.dataframe(ow_df, use_container_width=True)
-            else:
-                st.markdown("""
-                <div class="alert-box alert-green">
-                    ✅ Tidak ada pegawai yang overworked. Distribusi beban kerja merata.
-                </div>
-                """, unsafe_allow_html=True)
-
-        # ========== TAB 5: AI EXPLANATION ==========
-        with tab5:
-            st.markdown("### 🤖 AI FATIGUE ANALYSIS")
-            st.markdown("""
-            <div class="info-card">
-                <p style="font-family:Share Tech Mono; color:#00d4ff; font-size:0.85rem; letter-spacing:1px;">
-                    AIRNAV INTELLIGENT FATIGUE DETECTION SYSTEM v2.1
-                </p>
-                <p style="font-family:Rajdhani; color:#8892a4; font-size:0.85rem;">
-                    Analisis berbasis AI untuk mengidentifikasi penyebab kelelahan pegawai ATC
-                    dan memberikan rekomendasi penanganan.
-                </p>
-            </div>
-            """, unsafe_allow_html=True)
-
-            fatigue_scores = calculate_fatigue(active_schedule, traffic_category, available)
-            explanations = generate_ai_explanation(
-                fatigue_scores, active_schedule, traffic_category, available
+            fig = go.Figure(go.Bar(
+                x=names, y=scores,
+                marker_color=colors,
+                text=scores, textposition='outside',
+                textfont=dict(family="Share Tech Mono", size=10),
+            ))
+            fig.add_hline(y=15, line_dash="dash", line_color="#00e676",
+                         annotation_text="Low", annotation_position="top right")
+            fig.add_hline(y=30, line_dash="dash", line_color="#ffc107",
+                         annotation_text="Medium", annotation_position="top right")
+            fig.update_layout(
+                title="Top 30 Fatigue Score (Tertinggi)",
+                template="plotly_dark", paper_bgcolor="#0d1525",
+                plot_bgcolor="#0d1525", height=400,
+                font=dict(family="Rajdhani"),
+                xaxis_title="Pegawai", yaxis_title="Fatigue Score",
             )
+            st.plotly_chart(fig, use_container_width=True)
 
-            if explanations:
-                for exp in explanations:
-                    st.markdown(f"""
-                    <div class="alert-box alert-yellow" style="margin:10px 0;">
-                        🧠 {exp}
-                    </div>
-                    """, unsafe_allow_html=True)
+            # Distribution pie
+            levels = {"Low": 0, "Medium": 0, "High": 0}
+            for s in fatigue.values():
+                levels[get_fatigue_level(s)[0]] += 1
+            fig2 = go.Figure(go.Pie(
+                labels=list(levels.keys()), values=list(levels.values()),
+                marker_colors=["#00e676", "#ffc107", "#ff1744"],
+                hole=0.4
+            ))
+            fig2.update_layout(title="Distribusi Level Fatigue",
+                              template="plotly_dark", paper_bgcolor="#0d1525", height=350)
+            st.plotly_chart(fig2, use_container_width=True)
+
+        # ---- TAB 3: OPTIMIZATION RESULT ----
+        with tab3:
+            if st.session_state.optimized_schedule and st.session_state.fitness_history:
+                st.markdown("### 🔄 Hasil Optimasi Harmony Search")
+
+                init_fit = fitness_function(st.session_state.schedule, traffic, emps, num_days)
+                opt_fit = st.session_state.optimized_fitness
+                pct = (init_fit - opt_fit) / init_fit * 100 if init_fit > 0 else 0
+
+                c1, c2, c3 = st.columns(3)
+                c1.metric("Before", f"{init_fit:.0f}")
+                c2.metric("After", f"{opt_fit:.0f}")
+                c3.metric("Improvement", f"{pct:.1f}%")
+
+                # Convergence
+                bh = st.session_state.fitness_history
+                ah = st.session_state.avg_fitness_history
+                fig = go.Figure()
+                fig.add_trace(go.Scatter(y=bh, name="Best", line=dict(color="#00d4ff", width=2)))
+                fig.add_trace(go.Scatter(y=ah, name="Average", line=dict(color="#ffc107", width=1, dash="dot")))
+                fig.update_layout(
+                    title="Convergence Graph",
+                    template="plotly_dark", paper_bgcolor="#0d1525", plot_bgcolor="#0d1525",
+                    xaxis_title="Iteration", yaxis_title="Fitness (lower = better)",
+                    height=400, font=dict(family="Rajdhani"),
+                )
+                st.plotly_chart(fig, use_container_width=True)
+
+                # Fatigue comparison
+                fat_before = calculate_fatigue(st.session_state.schedule, traffic, emps, num_days)
+                fat_after = calculate_fatigue(st.session_state.optimized_schedule, traffic, emps, num_days)
+                top_ids = sorted(fat_before.keys(), key=lambda x: fat_before[x], reverse=True)[:20]
+                names_b, vals_b, vals_a = [], [], []
+                for eid in top_ids:
+                    emp = next((e for e in emps if e["id"] == eid), None)
+                    if emp:
+                        names_b.append(emp["initial"])
+                        vals_b.append(fat_before[eid])
+                        vals_a.append(fat_after[eid])
+
+                fig3 = go.Figure()
+                fig3.add_trace(go.Bar(x=names_b, y=vals_b, name="Before", marker_color="#ef5350"))
+                fig3.add_trace(go.Bar(x=names_b, y=vals_a, name="After", marker_color="#66bb6a"))
+                fig3.update_layout(
+                    title="Fatigue Comparison (Top 20)", barmode="group",
+                    template="plotly_dark", paper_bgcolor="#0d1525", plot_bgcolor="#0d1525",
+                    height=400, font=dict(family="Rajdhani"),
+                )
+                st.plotly_chart(fig3, use_container_width=True)
             else:
-                st.markdown("""
-                <div class="alert-box alert-green">
-                    ✅ Tidak ada anomali fatigue terdeteksi. Semua pegawai dalam batas aman.
-                </div>
-                """, unsafe_allow_html=True)
+                st.info("Klik 'RUN OPTIMIZATION (Harmony Search)' di sidebar untuk memulai optimasi.")
 
-            # Additional insights
-            st.markdown("#### 📋 Fatigue Factor Breakdown")
+        # ---- TAB 4: RECOMMENDATIONS ----
+        with tab4:
+            st.markdown("### 💡 Rekomendasi")
+            recs = []
+            for emp in emps:
+                eid = emp["id"]
+                sc = fatigue.get(eid, 0)
+                lvl, _ = get_fatigue_level(sc)
+                work_d = sum(1 for d in range(num_days) if active.get((eid, d)) in shifts_def)
+                if lvl == "High":
+                    recs.append(f"🔴 **{emp['initial']}** ({eid}): Fatigue TINGGI (skor {sc}). Kurangi shift malam.")
+                if work_d >= num_days * 0.8:
+                    recs.append(f"⚠️ **{emp['initial']}** ({eid}): Bekerja {work_d}/{num_days} hari — terlalu padat.")
 
+            if violations > 0:
+                recs.insert(0, f"🚨 Terdapat **{violations}** pelanggaran hard constraint. Jalankan optimasi.")
+
+            if not recs:
+                st.success("✅ Tidak ada rekomendasi kritis — jadwal sudah baik!")
+            else:
+                for r in recs[:20]:
+                    st.markdown(r)
+                if len(recs) > 20:
+                    st.caption(f"... dan {len(recs)-20} rekomendasi lainnya.")
+
+        # ---- TAB 5: AI EXPLANATION ----
+        with tab5:
+            st.markdown("### 🤖 Penjelasan AI")
             st.markdown("""
-            <div class="info-card">
-                <p style="font-family:Rajdhani; color:#e0e6ed; font-weight:600;">FATIGUE SCORING MODEL:</p>
-                <table style="width:100%; font-family:Share Tech Mono; color:#8892a4; font-size:0.85rem;">
-                    <tr><td style="padding:5px;">🌅 Shift Pagi</td><td style="color:#00e676;">+1 point</td></tr>
-                    <tr><td style="padding:5px;">☀️ Shift Siang</td><td style="color:#ffc107;">+2 points</td></tr>
-                    <tr><td style="padding:5px;">🌙 Shift Malam</td><td style="color:#ff5252;">+3 points</td></tr>
-                    <tr><td style="padding:5px;">📊 Kerja Berturut-turut</td><td style="color:#ff9100;">+2 points/day</td></tr>
-                </table>
-                <hr style="border-color:#1e3a5f; margin:10px 0;">
-                <p style="font-family:Rajdhani; color:#e0e6ed; font-weight:600;">THRESHOLD:</p>
-                <table style="width:100%; font-family:Share Tech Mono; color:#8892a4; font-size:0.85rem;">
-                    <tr><td style="padding:5px;">🟢 Low</td><td style="color:#00e676;">≤ 10 points</td></tr>
-                    <tr><td style="padding:5px;">🟡 Medium</td><td style="color:#ffc107;">11 – 20 points</td></tr>
-                    <tr><td style="padding:5px;">🔴 High</td><td style="color:#ff1744;">> 20 points</td></tr>
-                </table>
-            </div>
-            """, unsafe_allow_html=True)
+            **Algoritma yang digunakan:**
+            1. **Rule-Based Generator** — Membuat jadwal awal berdasarkan aturan (coverage, distribusi shift)
+            2. **Probabilistic Simulation** — Cuti, diklat, sakit di-generate secara random dengan distribusi realistis
+            3. **Harmony Search Algorithm** (mandatory) — Mengoptimalkan jadwal menggunakan metaheuristic
 
-            # Harmony Search Algorithm explanation
-            st.markdown("#### 🧬 Harmony Search Algorithm — How It Works")
-            st.markdown("""
-            <div class="info-card">
-                <p style="font-family:Rajdhani; color:#e0e6ed; line-height:1.8; font-size:0.9rem;">
-                    <strong style="color:#00d4ff;">1. Inisialisasi Harmony Memory:</strong>
-                    Menghasilkan populasi awal jadwal acak (harmony) yang memenuhi struktur dasar.<br>
-                    <strong style="color:#00d4ff;">2. Improvisation (Pembuatan Harmony Baru):</strong>
-                    Setiap variabel (assignment shift) dipilih berdasarkan:
-                    <br>&nbsp;&nbsp;• Memory Consideration (HMCR): mengambil dari harmony yang ada
-                    <br>&nbsp;&nbsp;• Pitch Adjustment (PAR): modifikasi kecil untuk eksplorasi
-                    <br>&nbsp;&nbsp;• Random Selection: eksplorasi solusi baru
-                    <br>
-                    <strong style="color:#00d4ff;">3. Evaluasi Fitness:</strong>
-                    Setiap jadwal dievaluasi berdasarkan hard constraints, soft constraints, dan fatigue score.<br>
-                    <strong style="color:#00d4ff;">4. Update Memory:</strong>
-                    Jika harmony baru lebih baik dari yang terburuk di memory, dilakukan penggantian.<br>
-                    <strong style="color:#00d4ff;">5. Iterasi:</strong>
-                    Proses diulang hingga konvergensi atau batas iterasi tercapai.
-                </p>
-            </div>
-            """, unsafe_allow_html=True)
+            **Parameter HSA:** HMS=20, HMCR=0.88, PAR=0.35
+
+            **Fatigue Scoring:**
+            - Shift Pagi: +1 | Siang: +1.5 | Malam: +2.5
+            - Konsekutif malam 2x: +1.5 bonus
+            - Kerja >3 hari berturut: +1 per hari
+            - Recovery saat libur: -0.3 per hari
+            """)
+
+            st.markdown("**Hard Constraints (dari Fatigue Management 2025-2029):**")
+            cons = CONSTRAINTS[traffic]
+            st.markdown(f"""
+            - Max jam kerja shift: **{cons['max_shift_hours']}** jam
+            - Max jam malam: **{cons['max_night_hours']}** jam
+            - Max hari berturut: **{cons['max_consecutive_days']}** hari
+            - Max jam/minggu: **{cons['max_weekly_hours']}** jam
+            - Rest antar shift: min **11** jam
+            - Setelah 1 malam: rest **30** jam
+            - Setelah 2 malam: rest **54** jam
+            """)
 
     else:
-        # ---- WELCOME SCREEN ----
+        # Welcome screen
         st.markdown("""
-        <div style="text-align:center; padding:60px 20px;">
-            <p style="font-size:4rem; margin-bottom:10px;">✈️</p>
-            <p style="font-family:'Orbitron',monospace; font-size:1.3rem; color:#00d4ff;
-                      letter-spacing:3px; margin-bottom:16px;">
-                WELCOME TO ATC SCHEDULING SYSTEM
+        <div style="text-align:center; padding:80px 20px;">
+            <h1 style="font-size:3rem;">✈️ AIRNAV ATC SCHEDULING SYSTEM V2</h1>
+            <p style="font-family:Share Tech Mono; color:#8892a4; font-size:1.1rem;">
+            Sistem Penjadwalan ATC dengan Multi-Algorithm Approach<br>
+            Klik <b>GENERATE DATA & SCHEDULE</b> di sidebar untuk memulai
             </p>
-            <p style="font-family:'Rajdhani',sans-serif; font-size:1rem; color:#8892a4;
-                      max-width:600px; margin:0 auto; line-height:1.8;">
-                Sistem optimasi penjadwalan pegawai Air Traffic Controller menggunakan
-                <strong style="color:#00d4ff;">Harmony Search Algorithm</strong>
-                untuk menghasilkan jadwal kerja optimal dengan mempertimbangkan
-                fatigue management dan constraint operasional.
-            </p>
-            <div style="margin-top:30px; padding:16px; background:#141b2d;
-                        border:1px solid #1e3a5f; border-radius:12px;
-                        max-width:500px; margin-left:auto; margin-right:auto;">
-                <p style="font-family:'Share Tech Mono',monospace; color:#546e7a; font-size:0.85rem;">
-                    Langkah 1: Pilih Traffic Category pada sidebar<br>
-                    Langkah 2: Klik "Generate Schedule"<br>
-                    Langkah 3: Klik "Run Optimization"
-                </p>
-            </div>
         </div>
         """, unsafe_allow_html=True)
-
-    # ---- FOOTER ----
-    st.markdown("---")
-    st.markdown(f"""
-    <div style="text-align:center; padding:12px;">
-        <p class="timestamp">
-            AIRNAV ATC SCHEDULING SYSTEM v1.0 | {datetime.now().strftime("%Y-%m-%d %H:%M:%S")}
-        </p>
-    </div>
-    """, unsafe_allow_html=True)
 
 
 if __name__ == "__main__":

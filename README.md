@@ -1,21 +1,62 @@
-# AIRNAV ATC Scheduling System
+# ✈️ AIRNAV ATC Scheduling System V2
 
-Sistem optimasi penjadwalan pegawai Air Traffic Controller (ATC) menggunakan **Harmony Search Algorithm**.
+Sistem Penjadwalan ATC (Air Traffic Controller) berbasis AI dengan Multi-Algorithm Approach.  
+Berdasarkan spesifikasi **COMPUTING AIRnav.pdf** — Fatigue Management 2025-2029.
 
-## Fitur Utama
-- **Harmony Search Algorithm**: Mengoptimalkan jadwal untuk meminimalkan fatigue dan memenuhi hard/soft constraints.
-- **Fatigue Management**: Perhitungan fatigue otomatis berdasarkan tipe shift (pagi, siang, malam) dan akumulasi hari kerja.
-- **Constraint Handling**: Memperhatikan jam istirahat minimum (11 jam, 30 jam, 54 jam), batas jam kerja, dan pemerataan shift malam.
-- **Interactive Dashboard**: Dibangun dengan Streamlit, menampilkan jadwal, grafik fatigue, dan perbandingan sebelum/sesudah optimasi.
+## 🚀 Fitur Utama
 
-## Cara Menjalankan
+- **1000 Pegawai Random** — ID unik (ATC-0001), inisial random, sektor TWR/APP
+- **Jadwal Bulanan** — 30 hari dengan format cell: Pt1, St2, Mt1, L, CT, DK, SK
+- **3 Kategori Traffic** — HIGH (6 shift), MEDIUM (3 shift), LOW (2 shift)
+- **Multi-Algorithm Approach:**
+  1. Random Generator — jadwal acak awal (dengan pelanggaran)
+  2. Probabilistic Simulation — distribusi cuti/diklat/sakit realistis
+  3. Harmony Search Algorithm — optimasi metaheuristic (mandatory)
+- **Hard Constraints** — 8 aturan dari Fatigue Management (rest 11 jam, max 5 hari berturut, dll)
+- **Visualisasi** — Fatigue chart, Convergence graph, Before/After comparison
 
-1. Install dependensi:
-   ```bash
-   pip install -r requirements.txt
-   ```
-2. Jalankan aplikasi Streamlit:
-   ```bash
-   streamlit run app.py
-   ```
-3. Buka browser pada URL yang tertera (biasanya `http://localhost:8501`).
+## 📦 Instalasi
+
+```bash
+pip install -r requirements.txt
+```
+
+## ▶️ Menjalankan
+
+```bash
+streamlit run app.py
+```
+
+Buka http://localhost:8501
+
+## 📁 Struktur File
+
+```
+atc-scheduler/
+├── app.py              # UI Streamlit (main)
+├── config.py           # Konfigurasi shift, constraint, parameter
+├── data_generator.py   # Random employee & leave generator
+├── engine.py           # Scheduling engine (Random + Rule-Based + HSA)
+├── requirements.txt    # Dependencies
+└── README.md
+```
+
+## 🔧 Cara Pakai
+
+1. Pilih **Traffic Category** (HIGH/MEDIUM/LOW)
+2. Atur **Jumlah Pegawai** (10-1000)
+3. Klik **GENERATE DATA & SCHEDULE** → jadwal random (banyak violations)
+4. Klik **RUN OPTIMIZATION** → Harmony Search memperbaiki jadwal
+5. Lihat hasilnya di tab Fatigue Analysis, Optimization Result, dll
+
+## 📋 Hard Constraints (dari PDF)
+
+| Rule | HIGH | LOW/MEDIUM |
+|------|------|------------|
+| Max jam/shift | 8 jam | 12 jam |
+| Max hari berturut | 5 hari | 6 hari |
+| Max jam/minggu | 40 jam | 60 jam |
+| Rest antar shift | 11 jam | 11 jam |
+| Max malam berturut | 2 malam | 2 malam |
+| Rest setelah 1 malam | 30 jam | 30 jam |
+| Rest setelah 2 malam | 54 jam | 54 jam |
