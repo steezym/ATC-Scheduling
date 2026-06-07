@@ -97,7 +97,100 @@ def evaluate_hard_constraints(schedule, traffic, employees, num_days):
 
     return violations
 
+def get_violation_details(schedule, traffic, employees, num_days):
+    shifts_def = SHIFTS[traffic]
+    cons = CONSTRAINTS[traffic]
+    details = []
 
+    for emp in employees:
+        eid = emp["id"]
+        initial = emp.get("initial", "-")
+        sector = emp.get("sector", "-")
+
+        consecutive = 0
+        night_streak = 0
+        rest_days_needed = 0
+
+        for d in range(num_days):
+            day = d + 1
+            val = schedule.get((eid, d))
+            is_working = val and val in shifts_def
+
+            if is_working:
+                info = shifts_def[val]
+
+                if rest_days_needed > 0:
+                    details.append({
+                        "ID": eid,
+                        "Initial": initial,
+                        "Sector": sector,
+                        "Day": day,
+                        "Shift": val,
+                        "Violation": "Pegawai masih membutuhkan rest day setelah shift malam"
+                    })
+
+                consecutive += 1
+
+                if consecutive > cons["max_consecutive_days"]:
+                    details.append({
+                        "ID": eid,
+                        "Initial": initial,
+                        "Sector": sector,
+                        "Day": day,
+                        "Shift": val,
+                        "Violation": f"Kerja berturut-turut melebihi batas {cons['max_consecutive_days']} hari"
+                    })
+
+                if info["type"] == "malam":
+                    night_streak += 1
+                    if night_streak > MAX_NIGHT_CONSECUTIVE:
+                        details.append({
+                            "ID": eid,
+                            "Initial": initial,
+                            "Sector": sector,
+                            "Day": day,
+                            "Shift": val,
+                            "Violation": "Shift malam berturut-turut melebihi batas"
+                        })
+                else:
+                    if night_streak >= 1:
+                        details.append({
+                            "ID": eid,
+                            "Initial": initial,
+                            "Sector": sector,
+                            "Day": day,
+                            "Shift": val,
+                            "Violation": "Masuk kerja setelah shift malam tanpa rest day"
+                        })
+                    night_streak = 0
+
+                rest_days_needed = 0
+
+            else:
+                if rest_days_needed > 0:
+                    rest_days_needed -= 1
+
+                if night_streak == 1:
+                    rest_days_needed = 0
+                elif night_streak >= 2:
+                    rest_days_needed = 1
+
+                consecutive = 0
+                night_streak = 0
+
+        weekly = get_weekly_hours(schedule, traffic, eid, num_days)
+        for i, wh in enumerate(weekly, start=1):
+            if wh > cons["max_weekly_hours"]:
+                details.append({
+                    "ID": eid,
+                    "Initial": initial,
+                    "Sector": sector,
+                    "Day": f"Minggu {i}",
+                    "Shift": "-",
+                    "Violation": f"Jam kerja mingguan {wh} jam, melebihi batas {cons['max_weekly_hours']} jam"
+                })
+
+    return details
 # ============================================================
 # FATIGUE CALCULATION — Calibrated for 30-day schedules
 # ============================================================
